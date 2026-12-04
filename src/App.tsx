@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
   Calendar,
   Download,
@@ -27,6 +27,9 @@ export default function App() {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [documents, setDocuments] = useState<any[]>([]);
+
+  const [billBusy, setBillBusy] = useState(false);
+  const billOperation = useRef(false);
 
   const [billForm, setBillForm] = useState({
     type: 'Luce',
@@ -156,74 +159,71 @@ export default function App() {
 
   const handleApplyUtility = async (e: React.FormEvent) => {
     e.preventDefault();
-    const share = parseFloat(billForm.tenantShare);
+    if (role !== 'owner' || billOperation.current) return;
+    const share = Number(billForm.tenantShare);
+    const total = billForm.billAmount.trim() === '' ? share : Number(billForm.billAmount);
     const monthId = Number(billForm.selectedMonthId);
-    if (isNaN(share) || share <= 0 || !monthId) {
-      alert('Inserisci un importo valido e seleziona un mese.');
+    if (!Number.isSafeInteger(monthId) || monthId <= 0 ||
+        !Number.isFinite(share) || !Number.isFinite(total) || share <= 0 || total < share) {
+      alert('Seleziona un mese e inserisci una quota valida, non superiore al totale della bolletta.');
       return;
     }
-
-    const paymentToUpdate = payments.find((p) => p.id === monthId);
-    if (!paymentToUpdate) return;
-
-    let storagePath = '';
-    const fileInput = (
-      document.getElementById('pdf-file-input') as HTMLInputElement
-    )?.files?.[0];
-
-    if (fileInput) {
-      const fileName = `bolletta_${monthId}_${Date.now()}.pdf`;
-      const { error: uploadError } = await supabase.storage
-        .from('bollette')
-        .upload(fileName, fileInput);
-
-      if (uploadError) {
-        alert(
-          'Errore durante il caricamento del file PDF: ' + uploadError.message
-        );
+    const input = document.getElementById('pdf-file-input') as HTMLInputElement | null;
+    const file = input?.files?.[0];
+    billOperation.current = true;
+    setBillBusy(true);
+    try {
+      let storagePath = '';
+      if (file) {
+        storagePath = `bolletta_${monthId}_${crypto.randomUUID()}.pdf`;
+        const { error: uploadError } = await supabase.storage.from('bollette').upload(storagePath, file);
+        if (uploadError) {
+          alert('Errore durante il caricamento del PDF: ' + uploadError.message);
+          return;
+        }
+      }
+      const { error } = await supabase.rpc('gestaffitto_add_bill_v1', {
+        p_payment_id: monthId,
+        p_utility_type: billForm.type,
+        p_bill_total: total,
+        p_tenant_share: share,
+        p_file_url: storagePath,
+      });
+      if (error) {
+        await fetchData();
+        alert('Non ho potuto confermare il salvataggio: ' + error.message + ' Verifica il registro prima di riprovare.');
         return;
       }
-
-      storagePath = fileName; // percorso nel bucket privato
+      setBillForm({ type: 'Luce', billAmount: '', tenantShare: '', selectedMonthId: '', fileName: null });
+      if (input) input.value = '';
+      await fetchData();
+    } catch {
+      await fetchData();
+      alert('Connessione interrotta. Verifica il registro prima di riprovare.');
+    } finally {
+      billOperation.current = false;
+      setBillBusy(false);
     }
+  };
 
-    const newUtility = Number(paymentToUpdate.utility_amount) + share;
-    const newTotal = Number(paymentToUpdate.rent_amount) + newUtility;
-
-    const { error } = await supabase
-      .from('payments')
-      .update({
-        utility_amount: newUtility,
-        total: newTotal,
-      })
-      .eq('id', monthId);
-
-    if (!error) {
-      await supabase.from('bills').insert([
-        {
-          payment_id: monthId,
-          utility_type: billForm.type,
-          total_bill_amount: parseFloat(billForm.billAmount) || share,
-          tenant_share: share,
-          file_url: storagePath,
-        },
-      ]);
-
-      alert('Documento caricato e collegato con successo in automatico!');
-      fetchData();
-      setBillForm({
-        type: 'Luce',
-        billAmount: '',
-        tenantShare: '',
-        selectedMonthId: '',
-        fileName: null,
-      });
-      const fileInputEl = document.getElementById(
-        'pdf-file-input'
-      ) as HTMLInputElement;
-      if (fileInputEl) fileInputEl.value = '';
-    } else {
-      alert('Errore nel salvataggio su database: ' + error.message);
+  const handleRemoveBill = async (paymentId: number, status: string, bill: { id: number; utility_type: string; tenant_share: number }) => {
+    if (role !== 'owner' || billOperation.current) return;
+    const paidWarning = status === 'Pagato'
+      ? ' Il mese risulta già pagato: il nuovo totale comparirà nelle ricevute generate da ora. Le ricevute già scaricate non cambiano.'
+      : '';
+    if (!window.confirm(`Togli la bolletta ${bill.utility_type} (quota € ${Number(bill.tenant_share).toFixed(2)})? Il totale del mese verrà ricalcolato.${paidWarning}`)) return;
+    billOperation.current = true;
+    setBillBusy(true);
+    try {
+      const { error } = await supabase.rpc('gestaffitto_remove_bill_v1', { p_payment_id: paymentId, p_bill_id: bill.id });
+      await fetchData();
+      if (error) alert('Non ho potuto confermare la rimozione: ' + error.message);
+    } catch {
+      await fetchData();
+      alert('Connessione interrotta. Verifica il registro prima di riprovare.');
+    } finally {
+      billOperation.current = false;
+      setBillBusy(false);
     }
   };
 
@@ -682,6 +682,7 @@ export default function App() {
 
                   <button
                     type="submit"
+                    disabled={billBusy}
                     style={{
                       backgroundColor: '#3182ce',
                       color: 'white',
@@ -770,8 +771,8 @@ export default function App() {
                         {monthBills.length > 0 ? (
                           <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px' }}>
                             {monthBills.map((b) => (
+                              <span key={b.id} style={{ display: 'inline-flex', gap: '3px', alignItems: 'stretch' }}>
                               <a
-                                key={b.id}
                                 href="#"
                                 onClick={(e) => {
                                   e.preventDefault();
@@ -792,6 +793,15 @@ export default function App() {
                               >
                                 <Paperclip size={10} /> {b.utility_type} (€ {b.tenant_share})
                               </a>
+                                <button
+                                  type="button"
+                                  aria-label={`Rimuovi bolletta ${b.utility_type} del mese ${p.month}`}
+                                  title="Rimuovi bolletta"
+                                  disabled={billBusy}
+                                  onClick={() => handleRemoveBill(p.id, p.status, b)}
+                                  style={{ minWidth: '36px', minHeight: '36px', fontSize: '20px', padding: '0 6px', border: '1px solid #feb2b2', borderRadius: '4px', background: '#fff5f5', color: '#9b2c2c', cursor: billBusy ? 'default' : 'pointer' }}
+                                >×</button>
+                              </span>
                             ))}
                           </div>
                         ) : (
