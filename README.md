@@ -2,7 +2,7 @@
 
 Un'area riservata per gestire un affitto senza Excel e senza messaggi sparsi: pagamenti mensili, bollette, ricevute PDF e documenti dell'immobile, con una vista per il proprietario e una per l'inquilino.
 
-[![Licenza MIT](https://img.shields.io/badge/licenza-MIT-green.svg)](LICENSE)
+[![Licenza: diritti riservati](https://img.shields.io/badge/licenza-diritti%20riservati-blue.svg)](LICENSE)
 ![React](https://img.shields.io/badge/React-19-61dafb)
 ![TypeScript](https://img.shields.io/badge/TypeScript-5-3178c6)
 ![Supabase](https://img.shields.io/badge/Supabase-backend-3ecf8e)
@@ -36,7 +36,9 @@ Un'area riservata per gestire un affitto senza Excel e senza messaggi sparsi: pa
 - **Backend:** Supabase (PostgreSQL, Auth per il login del proprietario, Storage per i PDF)
 - **Hosting:** Vercel (va bene anche GitHub Pages)
 
-## Installazione
+## Configurazione per la valutazione locale
+
+Le istruzioni qui sotto sono per la valutazione locale secondo il file [LICENSE](LICENSE). Usa solo dati di esempio. Per la pubblicazione, l’uso in produzione o l’uso commerciale è necessaria l’autorizzazione scritta del titolare.
 
 Servono Node.js 18 o superiore e un account gratuito su [Supabase](https://supabase.com).
 
@@ -78,7 +80,7 @@ Usa **solo** la chiave `anon` (pubblica). Non inserire mai la chiave `service_ro
 npm run dev
 ```
 
-### 5. Pubblica su Vercel
+### 5. Pubblicazione su Vercel (solo con autorizzazione scritta)
 
 1. Importa il repository su [Vercel](https://vercel.com).
 2. Aggiungi le due variabili `VITE_SUPABASE_URL` e `VITE_SUPABASE_ANON_KEY` nelle impostazioni del progetto.
@@ -103,4 +105,4 @@ Idee, segnalazioni di bug e pull request sono benvenute: apri una [issue](https:
 
 ## Licenza
 
-Distribuito con licenza [MIT](LICENSE): puoi usarlo, modificarlo e riutilizzarlo liberamente.
+La versione attuale è a **diritti riservati**. La consultazione del codice e la prova locale sono consentite a scopo di valutazione, secondo il file [LICENSE](LICENSE). Per le versioni storiche pubblicate con licenza MIT, consulta la sezione 4 dello stesso file.
