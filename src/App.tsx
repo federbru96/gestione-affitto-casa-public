@@ -12,9 +12,29 @@ import {
 import jsPDF from 'jspdf';
 import { supabase } from './supabaseClient';
 
+type Receipt = {
+  id: number;
+  payment_id: number;
+  issued_on: string;
+  paid_on: string;
+  month_label: string;
+  rent_amount: number;
+  utility_amount: number;
+  amount_received: number;
+  address: string;
+  tenant_name: string;
+  tenant_cf: string;
+};
+
+const dateIT = (date: string) => date.split('-').reverse().join('/');
+const amountIT = (n: number) => new Intl.NumberFormat('it-IT', {
+  minimumFractionDigits: 2, maximumFractionDigits: 2,
+}).format(Number(n));
+
 export default function App() {
   const [contract, setContract] = useState<any>(null);
   const [payments, setPayments] = useState<any[]>([]);
+  const [receipts, setReceipts] = useState<Record<number, Receipt>>({});
   const [billsMap, setBillsMap] = useState<{ [paymentId: number]: any[] }>({});
   const [loading, setLoading] = useState(true);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -46,6 +66,7 @@ export default function App() {
         setRole(null);
         setContract(null);
         setPayments([]);
+        setReceipts({});
         setBillsMap({});
         setDocuments([]);
         setViewMode('tenant');
@@ -128,6 +149,13 @@ export default function App() {
       if (pErr) throw pErr;
       if (paymentsData) setPayments(paymentsData);
 
+      const { data: frozenReceipts, error: receiptError } = await supabase
+        .from('gestaffitto_receipts')
+        .select('id,payment_id,issued_on,paid_on,month_label,rent_amount,utility_amount,amount_received,address,tenant_name,tenant_cf')
+        .is('voided_at', null);
+      if (receiptError) throw receiptError;
+      setReceipts(Object.fromEntries((frozenReceipts || []).map((r: Receipt) => [r.payment_id, r])));
+
       const { data: billsData, error: bErr } = await supabase
         .from('bills')
         .select('*');
@@ -209,7 +237,7 @@ export default function App() {
   const handleRemoveBill = async (paymentId: number, status: string, bill: { id: number; utility_type: string; tenant_share: number }) => {
     if (role !== 'owner' || billOperation.current) return;
     const paidWarning = status === 'Pagato'
-      ? ' Il mese risulta già pagato: il nuovo totale comparirà nelle ricevute generate da ora. Le ricevute già scaricate non cambiano.'
+      ? ' Il mese risulta già pagato: cambia il totale del mese, non l’importo della ricevuta già registrata.'
       : '';
     if (!window.confirm(`Togli la bolletta ${bill.utility_type} (quota € ${Number(bill.tenant_share).toFixed(2)})? Il totale del mese verrà ricalcolato.${paidWarning}`)) return;
     billOperation.current = true;
@@ -227,71 +255,65 @@ export default function App() {
     }
   };
 
-  const togglePaymentStatus = async (id: number, currentStatus: string) => {
-    const newStatus = currentStatus === 'Pagato' ? 'In attesa' : 'Pagato';
-    const payDate =
-      newStatus === 'Pagato' ? new Date().toISOString().split('T')[0] : null;
-
-    const { error } = await supabase
-      .from('payments')
-      .update({ status: newStatus, pay_date: payDate })
-      .eq('id', id);
-
-    if (!error) fetchData();
+  const togglePaymentStatus = async (payment: any) => {
+    if (role !== 'owner' || billOperation.current) return;
+    const markPaid = payment.status !== 'Pagato';
+    const total = Number(payment.total);
+    if (markPaid && (!Number.isFinite(total) || total <= 0)) {
+      alert('Il totale deve essere maggiore di zero per registrare il saldo.');
+      return;
+    }
+    const message = markPaid
+      ? `Confermi di aver ricevuto € ${amountIT(total)} per ${payment.month}? Questo importo resterà fisso sulla ricevuta.`
+      : receipts[payment.id]
+        ? 'Vuoi riportare il mese in attesa di saldo? La ricevuta registrata non sarà più scaricabile. Se registri di nuovo il pagamento verrà creata una nuova ricevuta.'
+        : 'Vuoi riportare questo mese in attesa di saldo?';
+    if (!window.confirm(message)) return;
+    billOperation.current = true;
+    setBillBusy(true);
+    try {
+      const { error } = await supabase.rpc('gestaffitto_set_paid_v1', {
+        p_payment_id: payment.id, p_paid: markPaid, p_expected_total: markPaid ? total : null,
+      });
+      if (error) alert('Stato non aggiornato: ' + error.message);
+    } catch {
+      alert('Connessione interrotta. Verifica lo stato prima di riprovare.');
+    } finally {
+      await fetchData();
+      billOperation.current = false;
+      setBillBusy(false);
+    }
   };
 
-  const generatePDF = (payment: any) => {
+  const generatePDF = (receipt: Receipt) => {
     const doc = new jsPDF();
-
+    const number = `RICEV-GA-${receipt.id}/${receipt.issued_on.slice(0, 4)}`;
     doc.setFontSize(18);
     doc.text('RICEVUTA DI PAGAMENTO', 105, 20, { align: 'center' });
     doc.setFontSize(10);
-    doc.text(`Ricevuta N°: RICEV-${payment.id}/2026`, 20, 35);
-    doc.text(
-      `Data Emissione: ${new Date().toLocaleDateString('it-IT')}`,
-      140,
-      35
-    );
-
-    doc.line(20, 40, 190, 40);
-    doc.text(`Immobile: ${contract?.address}`, 20, 50);
-    doc.text(
-      `Inquilino: ${contract?.tenant_name} (${contract?.tenant_cf})`,
-      20,
-      58
-    );
-    doc.text(`Riferimento Mese: ${payment.month}`, 20, 66);
-
-    doc.line(20, 75, 190, 75);
-    doc.text('Descrizione', 20, 83);
-    doc.text('Importo (€)', 160, 83);
-    doc.line(20, 87, 190, 87);
-
-    doc.text('Canone di locazione (Contratto Transitorio)', 20, 97);
-    doc.text(`${Number(payment.rent_amount).toFixed(2)} €`, 160, 97);
-
-    doc.text('Rimborso Spese Utenze / Documenti', 20, 107);
-    doc.text(`${Number(payment.utility_amount).toFixed(2)} €`, 160, 107);
-
-    doc.line(20, 115, 190, 115);
+    doc.text(`Ricevuta N°: ${number}`, 20, 33);
+    doc.text(`Data emissione: ${dateIT(receipt.issued_on)}`, 125, 33);
+    doc.text(`Data pagamento: ${dateIT(receipt.paid_on)}`, 20, 40);
+    let y = 50;
+    for (const value of [
+      `Immobile: ${receipt.address}`,
+      `Inquilino: ${receipt.tenant_name}${receipt.tenant_cf ? ' (' + receipt.tenant_cf + ')' : ''}`,
+      `Riferimento mese: ${receipt.month_label}`,
+    ]) {
+      const lines = doc.splitTextToSize(value, 165);
+      doc.text(lines, 20, y);
+      y += lines.length * 5 + 3;
+    }
+    doc.line(20, y, 190, y);
+    doc.text('Canone di locazione', 20, y + 10);
+    doc.text(amountIT(receipt.rent_amount) + ' €', 187, y + 10, { align: 'right' });
+    doc.text('Rimborso spese utenze / documenti', 20, y + 19);
+    doc.text(amountIT(receipt.utility_amount) + ' €', 187, y + 19, { align: 'right' });
+    doc.line(20, y + 25, 190, y + 25);
     doc.setFontSize(12);
-    doc.text('TOTALE RICEVUTO:', 20, 125);
-    doc.text(`${Number(payment.total).toFixed(2)} €`, 160, 125);
-
-    doc.setFontSize(9);
-    doc.text('Pagamento effettuato a mezzo bonifico bancario.', 20, 145);
-    doc.text(
-      "Imposta di bollo da 2,00€ assolta sull'originale se dovuta.",
-      20,
-      152
-    );
-
-    doc.save(
-      `Ricevuta_${contract?.tenant_name.replace(
-        ' ',
-        '_'
-      )}_${payment.month.replace(' ', '_')}.pdf`
-    );
+    doc.text('TOTALE RICEVUTO:', 20, y + 35);
+    doc.text(amountIT(receipt.amount_received) + ' €', 187, y + 35, { align: 'right' });
+    doc.save(number.replace('/', '-') + '.pdf');
   };
 
   const handleLogin = async (e: React.FormEvent) => {
@@ -734,7 +756,7 @@ export default function App() {
                           {p.month}
                         </span>
                         <span
-                          onClick={() => togglePaymentStatus(p.id, p.status)}
+                          onClick={() => togglePaymentStatus(p)}
                           style={{
                             cursor: 'pointer',
                             padding: '4px 10px',
@@ -810,9 +832,9 @@ export default function App() {
                       </div>
 
                       <div>
-                        {p.status === 'Pagato' ? (
+                        {p.status === 'Pagato' && receipts[p.id] ? (
                           <button
-                            onClick={() => generatePDF(p)}
+                            onClick={() => { const r = receipts[p.id]; if (r) generatePDF(r); }}
                             style={{
                               display: 'inline-flex',
                               alignItems: 'center',
@@ -832,7 +854,7 @@ export default function App() {
                           </button>
                         ) : (
                           <span style={{ color: '#a0aec0', fontSize: '11px', fontStyle: 'italic', display: 'block', textAlign: 'center' }}>
-                            In attesa di saldo per la ricevuta
+                            {p.status === 'Pagato' ? 'Saldo precedente: usa il PDF originale, se già scaricato.' : 'In attesa di saldo per la ricevuta'}
                           </span>
                         )}
                       </div>
@@ -967,9 +989,9 @@ export default function App() {
                     </div>
 
                     <div style={{ display: 'flex', justifyContent: 'flex-end', paddingTop: '4px' }}>
-                      {p.status === 'Pagato' ? (
+                      {p.status === 'Pagato' && receipts[p.id] ? (
                         <button
-                          onClick={() => generatePDF(p)}
+                          onClick={() => { const r = receipts[p.id]; if (r) generatePDF(r); }}
                           style={{
                             display: 'inline-flex',
                             alignItems: 'center',
@@ -998,7 +1020,7 @@ export default function App() {
                             textAlign: 'center',
                           }}
                         >
-                          Ricevuta disponibile dopo il saldo
+                          {p.status === 'Pagato' ? 'Saldo precedente: usa il PDF originale, se già scaricato.' : 'Ricevuta disponibile dopo il saldo'}
                         </span>
                       )}
                     </div>
